@@ -4,7 +4,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.4-3178C6?style=flat&logo=typescript)](https://www.typescriptlang.org)
 [![WebRTC](https://img.shields.io/badge/WebRTC-Pion-FFA500?style=flat&logo=webrtc)](https://pion.ly)
 [![Docker](https://img.shields.io/badge/Docker-Engine%20SDK-2496ED?style=flat&logo=docker)](https://www.docker.com)
-[![NVIDIA CUDA](https://img.shields.io/badge/NVIDIA-CUDA%20%2F%20NVENC-76B900?style=flat&logo=nvidia)](https://developer.nvidia.com/cuda-zone)
+[![NVIDIA NVENC](https://img.shields.io/badge/NVIDIA-NVENC%20Hardware%20Encode-76B900?style=flat&logo=nvidia)](https://developer.nvidia.com/nvidia-video-codec-sdk)
 [![Redis](https://img.shields.io/badge/Redis-Session%20Store-DC382D?style=flat&logo=redis)](https://redis.io)
 
 **NebulaStream** is an end-to-end, ultra-low-latency cloud gaming and media streaming engine. It provisions isolated, hardware-accelerated Linux execution containers on-demand, captures and encodes virtual framebuffers at 60 FPS using NVIDIA CUDA runtime drivers and NVENC hardware encoding, streams viewports to web browsers over WebRTC (SRTP/UDP) at **sub-70ms measured glass-to-glass latency**, and routes bidirectional player inputs directly into the Linux kernel via `/dev/uinput` over raw binary DataChannels.
@@ -187,7 +187,7 @@ flowchart TB
 * **Mechanism**:
   * Active sessions are registered in Redis with TTLs and mapped to container IDs.
   * The browser client pulses a `heartbeat` message every 5 seconds.
-  * A background **Reaper loop** runs every 5 seconds. If a session fails to pulse a heartbeat within **15 seconds** (e.g., closed browser tab, crashed network), the orchestrator immediately terminates and prunes the container to free GPU VRAM.
+  * A background **Reaper loop** runs every 5 seconds. If a session fails to pulse a heartbeat within **15 seconds** (e.g., closed browser tab, network disconnect), the orchestrator automatically reaps and prunes the container within **15–20 seconds** to reclaim GPU VRAM.
 
 ### 6. Cyberpunk Web Player Client
 * **Path**: [`services/client/`](file:///d:/MyStorage/PROJECTS/Cloud_Gaming_Engine/services/client/)

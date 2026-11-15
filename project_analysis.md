@@ -204,7 +204,7 @@ docker run -d \
 1. **On-Demand Session Provisioning**: Spin up an isolated Docker container within < 4 seconds upon client session request (or < 200ms using the pre-warmed standby pool).
 2. **Interactive Stream Delivery**: Stream high-definition video (720p/1080p at 60 FPS) via WebRTC.
 3. **Sub-100ms Input Synchronization**: Transmit keyboard and mouse movements from the browser to the game loop in real time.
-4. **Heartbeat & Ephemeral Teardown**: Automatically tear down and prune containers upon tab close, network loss, or 10-second heartbeat failure.
+4. **Heartbeat & Ephemeral Teardown**: Automatically tear down and prune containers upon tab close, network loss, or heartbeat timeout (reclaimed within 15–20 seconds).
 5. **Multi-Session Isolation**: Multiple active sessions on the host without cross-talk or noisy-neighbor crashes.
 
 ### Non-Functional Requirements
