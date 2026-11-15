@@ -2,7 +2,7 @@
 
 While NebulaStream uses the lightweight **Docker Engine API** for single-host edge compute (achieving instant container launches without cluster daemon overhead), scaling to a **distributed multi-region cloud fleet** requires Kubernetes.
 
-This directory contains the production-grade Kubernetes architecture and **Agones** GameServer Custom Resource Definitions (CRDs).
+This directory contains the reference architecture specifications and **Agones** GameServer Custom Resource Definitions (CRDs) modeling horizontal scale-out.
 
 ---
 
@@ -28,7 +28,7 @@ This directory contains the production-grade Kubernetes architecture and **Agone
 | Manifest | Purpose | Engineering Details |
 | :--- | :--- | :--- |
 | [`game-runner-pod.yaml`](./game-runner-pod.yaml) | Direct K8s GPU Pod | Uses `hostNetwork: true` for zero-overhead UDP transit, mounts `/dev/uinput`, and requests `nvidia.com/gpu: 1`. |
-| [`agones-gameserver.yaml`](./agones-gameserver.yaml) | Agones Custom Resource | Implements Google Cloud / Ubisoft's open-source standard for game servers with dynamic UDP port allocation and health checks. |
+| [`agones-gameserver.yaml`](./agones-gameserver.yaml) | Agones Custom Resource | Implements dedicated GameServer CRD with dynamic UDP port allocation and health checks. |
 | [`gateway-deployment.yaml`](./gateway-deployment.yaml) | Control Plane | Deploys the Redis state store and the TypeScript Signaling & Orchestrator Gateway with LoadBalancer ingress. |
 
 ---
@@ -53,3 +53,4 @@ kubectl apply -f k8s/game-runner-pod.yaml
 # Or via Agones GameServer CRD
 kubectl apply -f k8s/agones-gameserver.yaml
 ```
+

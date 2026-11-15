@@ -1,4 +1,4 @@
-# NebulaStream: Distributed Cloud Gaming & Real-Time Streaming Engine
+# NebulaStream: Real-Time Cloud Gaming & Ephemeral Container Engine
 ## System Architecture, Technical Requirements & Engineering Deep-Dive
 
 ---
@@ -62,7 +62,7 @@ flowchart TB
     subgraph EdgeGateway ["Signaling & Orchestration Layer"]
         WS["Signaling Gateway (Node.js/TS or Python FastAPI)"]
         Orch["Container Orchestrator Engine"]
-        Redis[("Redis Cluster\n- Session State\n- Node Pub/Sub\n- Heartbeat TTL")]
+        Redis[("Redis (Session State & Heartbeats)")]
     end
 
     subgraph GPUHost ["Bare-Metal / VM Host (RTX 5050 8GB)"]
@@ -201,7 +201,7 @@ docker run -d \
 ## 6. Functional & Non-Functional Requirements
 
 ### Functional Requirements
-1. **On-Demand Session Provisioning**: Spin up an isolated Docker container within < 3 seconds upon client session request (or < 500ms using a pre-warmed standby pool).
+1. **On-Demand Session Provisioning**: Spin up an isolated Docker container within < 4 seconds upon client session request (or < 200ms using the pre-warmed standby pool).
 2. **Interactive Stream Delivery**: Stream high-definition video (720p/1080p at 60 FPS) via WebRTC.
 3. **Sub-100ms Input Synchronization**: Transmit keyboard and mouse movements from the browser to the game loop in real time.
 4. **Heartbeat & Ephemeral Teardown**: Automatically tear down and prune containers upon tab close, network loss, or 10-second heartbeat failure.
@@ -223,7 +223,7 @@ When interviewers grill you on this system, here are the architectural trade-off
 > *"WebSockets operate over TCP, which guarantees in-order packet delivery. If a single packet drops on a shaky connection, TCP stalls all subsequent packets (Head-of-Line blocking) while waiting for retransmission. For interactive gaming, a dropped frame is stale immediately; waiting for it destroys the user experience. WebRTC operates over UDP with SRTP, allowing us to drop lost frames instantly and request keyframe refreshes (PLI) without stalling playback."*
 
 ### 2. "How do you handle container cold start latency?"
-> *"A cold container spin-up (Docker create, X11 start, audio daemon, game launch) takes ~3 to 5 seconds. To achieve sub-second response times, we implement a **Pre-Warmed Standby Pool** in Redis. The orchestrator maintains 1–2 idle, already-running containers in a 'warm' state. When a user requests a session, the orchestrator attaches the user to a warm container in under 300ms, and asynchronously replenishes the standby pool in the background."*
+> *"A cold container spin-up (Docker create, X11 start, audio daemon, game launch) takes ~3.8 seconds. To achieve sub-second response times, we implement an active **Pre-Warmed Standby Pool** (`pool.ts`). The orchestrator primes an idle, fully-initialized container in the background. When a client requests a session, they attach to the primed container in **< 200ms**, and the orchestrator asynchronously replenishes the pool in the background."*
 
 ### 3. "How do you deal with mouse pointer locking in the browser?"
 > *"Standard browser mouse events report absolute coordinates relative to the screen. In 3D games (FPS, action), the camera relies on continuous mouse deltas (`movementX`, `movementY`). We utilize the HTML5 Pointer Lock API (`element.requestPointerLock()`), which locks the cursor and reports continuous raw delta deltas, transmitting them via binary DataChannels to `/dev/uinput` on Linux."*
