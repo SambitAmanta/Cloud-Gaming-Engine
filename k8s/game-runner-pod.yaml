@@ -1,0 +1,65 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: nebulastream-runner-template
+  labels:
+    app: nebulastream-game-instance
+    tier: gpu-compute
+spec:
+  # Host networking eliminates CNI packet traversal overhead for ultra-low latency WebRTC SRTP/UDP
+  hostNetwork: true
+  dnsPolicy: ClusterFirstWithHostNet
+  restartPolicy: Never
+  
+  containers:
+    - name: game-runner
+      image: nebulastream-runner:latest
+      imagePullPolicy: IfNotPresent
+      
+      env:
+        - name: SESSION_ID
+          value: "k8s-session-demo"
+        - name: SIGNALING_URL
+          value: "ws://nebulastream-gateway.default.svc.cluster.local:8080/ws/agent"
+        - name: DISPLAY
+          value: ":99"
+        - name: RESOLUTION
+          value: "1280x720"
+        - name: FPS
+          value: "60"
+        - name: BITRATE
+          value: "3000k"
+          
+      securityContext:
+        privileged: true
+        capabilities:
+          add:
+            - SYS_ADMIN
+            
+      resources:
+        limits:
+          # NVIDIA GPU passthrough managed by the NVIDIA GPU Operator
+          nvidia.com/gpu: 1
+          memory: "3Gi"
+          cpu: "2"
+        requests:
+          nvidia.com/gpu: 1
+          memory: "1.5Gi"
+          cpu: "1"
+          
+      volumeMounts:
+        # Access to Linux kernel uinput subsystem for virtual mouse & keyboard emulation
+        - name: uinput
+          mountPath: /dev/uinput
+        - name: shm
+          mountPath: /dev/shm
+          
+  volumes:
+    - name: uinput
+      hostPath:
+        path: /dev/uinput
+    # Shared memory mount prevents X11/Mesa Shared Memory (MIT-SHM) crashes
+    - name: shm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 1Gi

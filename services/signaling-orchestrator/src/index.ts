@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws';
 import { ContainerOrchestrator } from './docker';
 import { SessionStateManager } from './state';
 import { SignalingServer } from './signaling';
+import { PreWarmedPool } from './pool';
 
 const app = express();
 const server = http.createServer(app);
@@ -14,9 +15,16 @@ const port = parseInt(process.env.PORT || '8080', 10);
 const orchestrator = new ContainerOrchestrator();
 const stateManager = new SessionStateManager(orchestrator);
 
+// Initialize optional pre-warmed standby pool (<300ms attach)
+const enablePool = process.env.ENABLE_PREWARMED_POOL !== 'false';
+const pool = enablePool ? new PreWarmedPool(orchestrator, 1) : null;
+if (pool) {
+  pool.init().catch((err) => console.warn('[Gateway] Warm pool initialization deferred:', err.message));
+}
+
 // Initialize WebSocket server attached to HTTP server
 const wss = new WebSocketServer({ server });
-const signaling = new SignalingServer(wss, stateManager, orchestrator);
+const signaling = new SignalingServer(wss, stateManager, orchestrator, pool || undefined);
 
 // Serve web player frontend
 const clientPath = path.resolve(__dirname, '../../client');
@@ -45,6 +53,7 @@ server.listen(port, () => {
 // Handle graceful shutdown
 const shutdown = async () => {
   console.log('\n[Gateway] Shutting down server...');
+  if (pool) await pool.shutdown();
   stateManager.destroy();
   server.close(() => {
     process.exit(0);

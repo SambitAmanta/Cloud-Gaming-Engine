@@ -13,6 +13,10 @@ export class ContainerOrchestrator {
     this.image = process.env.RUNNER_IMAGE || 'nebulastream-runner:latest';
   }
 
+  getMaxContainers(): number {
+    return this.maxContainers;
+  }
+
   /**
    * Spawns an isolated game container with GPU acceleration
    */

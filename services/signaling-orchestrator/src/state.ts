@@ -49,6 +49,33 @@ export class SessionStateManager {
     return session;
   }
 
+  registerAgentSession(sessionId: string, agentWs: any): SessionInfo {
+    let session = this.memorySessions.get(sessionId);
+    if (!session) {
+      session = {
+        id: sessionId,
+        status: 'provisioning',
+        createdAt: Date.now(),
+        lastHeartbeat: Date.now(),
+        agentWs
+      };
+      this.memorySessions.set(sessionId, session);
+    } else {
+      session.agentWs = agentWs;
+    }
+    return session;
+  }
+
+  attachClientToSession(sessionId: string, clientWs: any): SessionInfo {
+    let session = this.memorySessions.get(sessionId);
+    if (!session) {
+      return this.createSession(sessionId, clientWs);
+    }
+    session.clientWs = clientWs;
+    session.lastHeartbeat = Date.now();
+    return session;
+  }
+
   getSession(sessionId: string): SessionInfo | undefined {
     return this.memorySessions.get(sessionId);
   }

@@ -1,0 +1,45 @@
+apiVersion: "agones.dev/v1"
+kind: GameServer
+metadata:
+  name: "nebulastream-gameserver"
+spec:
+  ports:
+    # Agones dynamically allocates a port from the node's UDP port range for direct WebRTC media
+    - name: webrtc-media
+      portPolicy: Dynamic
+      containerPort: 5004
+      protocol: UDP
+  health:
+    initialDelaySeconds: 5
+    periodSeconds: 2
+    failureThreshold: 3
+  template:
+    spec:
+      hostNetwork: false
+      containers:
+        - name: game-runner
+          image: nebulastream-runner:latest
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+              memory: "2.5Gi"
+              cpu: "2"
+            requests:
+              nvidia.com/gpu: 1
+              memory: "1.5Gi"
+              cpu: "1"
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: uinput
+              mountPath: /dev/uinput
+            - name: shm
+              mountPath: /dev/shm
+      volumes:
+        - name: uinput
+          hostPath:
+            path: /dev/uinput
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi

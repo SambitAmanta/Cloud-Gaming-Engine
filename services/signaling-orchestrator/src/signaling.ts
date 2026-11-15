@@ -5,16 +5,24 @@ import { v4 as uuidv4 } from 'uuid';
 import { SignalMessage, SessionInfo } from './types';
 import { SessionStateManager } from './state';
 import { ContainerOrchestrator } from './docker';
+import { PreWarmedPool } from './pool';
 
 export class SignalingServer {
   private wss: WebSocketServer;
   private stateManager: SessionStateManager;
   private orchestrator: ContainerOrchestrator;
+  private pool: PreWarmedPool | null = null;
 
-  constructor(wss: WebSocketServer, stateManager: SessionStateManager, orchestrator: ContainerOrchestrator) {
+  constructor(
+    wss: WebSocketServer,
+    stateManager: SessionStateManager,
+    orchestrator: ContainerOrchestrator,
+    pool?: PreWarmedPool
+  ) {
     this.wss = wss;
     this.stateManager = stateManager;
     this.orchestrator = orchestrator;
+    this.pool = pool || null;
     this.init();
   }
 
@@ -41,14 +49,10 @@ export class SignalingServer {
     }
 
     console.log(`[Signaling] Container Agent connected for Session: ${sessionId}`);
-    const session = this.stateManager.getSession(sessionId);
+    const session = this.stateManager.registerAgentSession(sessionId, agentWs);
 
-    if (session) {
-      session.agentWs = agentWs;
-      // Notify client that container is ready to begin SDP handshake
-      if (session.clientWs && session.clientWs.readyState === WebSocket.OPEN) {
-        this.send(session.clientWs, { type: 'session:ready', sessionId });
-      }
+    if (session.clientWs && session.clientWs.readyState === WebSocket.OPEN) {
+      this.send(session.clientWs, { type: 'session:ready', sessionId });
     }
 
     agentWs.on('message', (data: string) => {
@@ -80,19 +84,43 @@ export class SignalingServer {
 
         switch (msg.type) {
           case 'session:request': {
-            const sessionId = `sess-${uuidv4().substring(0, 8)}`;
-            currentSessionId = sessionId;
+            let sessionId = `sess-${uuidv4().substring(0, 8)}`;
+            let containerId = '';
+            let isWarm = false;
 
-            const session = this.stateManager.createSession(sessionId, clientWs);
+            if (this.pool) {
+              try {
+                const acquired = await this.pool.acquire(sessionId);
+                containerId = acquired.containerId;
+                isWarm = acquired.wasWarm;
+                if (isWarm) {
+                  sessionId = acquired.actualSessionId;
+                }
+              } catch (err: any) {
+                console.error(`[Signaling] Container acquisition failed:`, err.message);
+                this.send(clientWs, { type: 'session:failed', sessionId, error: err.message });
+                break;
+              }
+            } else {
+              try {
+                containerId = await this.orchestrator.spawnSessionContainer(sessionId);
+              } catch (err: any) {
+                console.error(`[Signaling] Provisioning failed for ${sessionId}:`, err.message);
+                this.send(clientWs, { type: 'session:failed', sessionId, error: err.message });
+                break;
+              }
+            }
+
+            currentSessionId = sessionId;
+            const session = this.stateManager.attachClientToSession(sessionId, clientWs);
+            this.stateManager.setContainerId(sessionId, containerId);
+
             this.send(clientWs, { type: 'session:provisioning', sessionId });
 
-            try {
-              const containerId = await this.orchestrator.spawnSessionContainer(sessionId);
-              this.stateManager.setContainerId(sessionId, containerId);
-            } catch (err: any) {
-              console.error(`[Signaling] Provisioning failed for ${sessionId}:`, err.message);
-              this.send(clientWs, { type: 'session:failed', sessionId, error: err.message });
-              await this.stateManager.removeSession(sessionId);
+            // If the warm container's agent is already connected, trigger session:ready instantly (<200ms)
+            if (session.agentWs && session.agentWs.readyState === WebSocket.OPEN) {
+              console.log(`[Signaling] Instant attach (<200ms) for warm container session: ${sessionId}`);
+              this.send(clientWs, { type: 'session:ready', sessionId });
             }
             break;
           }
