@@ -10,7 +10,6 @@ import (
 	"os"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"github.com/nebulastream/agent/protocol"
 )
@@ -40,13 +39,6 @@ const (
 	UI_DEV_DESTROY = 0x5502
 )
 
-type inputEvent struct {
-	Time  syscall.Timeval
-	Type  uint16
-	Code  uint16
-	Value int32
-}
-
 type uinputUserDev struct {
 	Name       [80]byte
 	ID         struct{ Bustype, Vendor, Product, Version uint16 }
@@ -62,7 +54,7 @@ type UInputDriver struct {
 }
 
 func NewUInputDriver() (Driver, error) {
-	f, err := os.OpenFile(uinputPath, os.O_WRONLY|os.O_NONBLOCK, 0660)
+	f, err := os.OpenFile(uinputPath, os.O_WRONLY|syscall.O_NONBLOCK, 0660)
 	if err != nil {
 		log.Printf("[Input] Warning: Could not open %s: %v. Falling back to DummyDriver.", uinputPath, err)
 		return NewDummyDriver(), nil
@@ -146,18 +138,13 @@ func (u *UInputDriver) init() error {
 
 func (u *UInputDriver) emit(evType, code uint16, value int32) error {
 	now := time.Now()
-	ev := inputEvent{
-		Time: syscall.Timeval{
-			Sec:  int64(now.Unix()),
-			Usec: int64(now.Nanosecond() / 1000),
-		},
-		Type:  evType,
-		Code:  code,
-		Value: value,
-	}
-
-	b := (*[unsafe.Sizeof(ev)]byte)(unsafe.Pointer(&ev))[:]
-	_, err := u.file.Write(b)
+	var buf [24]byte
+	binary.LittleEndian.PutUint64(buf[0:8], uint64(now.Unix()))
+	binary.LittleEndian.PutUint64(buf[8:16], uint64(now.Nanosecond()/1000))
+	binary.LittleEndian.PutUint16(buf[16:18], evType)
+	binary.LittleEndian.PutUint16(buf[18:20], code)
+	binary.LittleEndian.PutUint32(buf[20:24], uint32(value))
+	_, err := u.file.Write(buf[:])
 	return err
 }
 
