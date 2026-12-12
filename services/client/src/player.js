@@ -241,6 +241,7 @@ export class NebulaPlayer {
   }
 
   cleanup() {
+    this.inputManager?.releaseAllInputs();
     if (this.statsInterval) clearInterval(this.statsInterval);
     if (this.heartbeatInterval) clearInterval(this.heartbeatInterval);
     if (this.pc) {
