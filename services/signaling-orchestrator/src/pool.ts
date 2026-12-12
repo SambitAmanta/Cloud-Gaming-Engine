@@ -1,4 +1,5 @@
 import { ContainerOrchestrator } from './docker';
+import { MetricsRegistry } from './metrics';
 import { v4 as uuidv4 } from 'uuid';
 
 export interface StandbyContainer {
@@ -16,10 +17,12 @@ export class PreWarmedPool {
   private standby: StandbyContainer | null = null;
   private isReplenishing: boolean = false;
   private poolSize: number;
+  private metrics: MetricsRegistry | null;
 
-  constructor(orchestrator: ContainerOrchestrator, poolSize: number = 1) {
+  constructor(orchestrator: ContainerOrchestrator, poolSize: number = 1, metrics?: MetricsRegistry) {
     this.orchestrator = orchestrator;
     this.poolSize = poolSize;
+    this.metrics = metrics ?? null;
   }
 
   /**
@@ -58,6 +61,7 @@ export class PreWarmedPool {
 
       const alive = await this.orchestrator.isContainerRunning(warm.containerId);
       if (alive) {
+        this.metrics?.recordWarmHit();
         console.log(`[PreWarmedPool] Cache HIT: Attached warm container ${warm.containerId.substring(0, 12)} in <200ms.`);
 
         // Trigger asynchronous replenishment in the background
@@ -75,6 +79,7 @@ export class PreWarmedPool {
       console.warn(`[PreWarmedPool] Standby container ${warm.containerId.substring(0, 12)} was not running. Falling back to cold spawn.`);
     }
 
+    this.metrics?.recordWarmMiss();
     console.log('[PreWarmedPool] Standby pool empty. Cold-provisioning on demand (~3.8s)...');
     const containerId = await this.orchestrator.spawnSessionContainer(targetSessionId);
 

@@ -1,12 +1,14 @@
 import Redis from 'ioredis';
 import { SessionInfo } from './types';
 import { ContainerOrchestrator } from './docker';
+import { MetricsRegistry } from './metrics';
 
 export interface SessionStateManagerOptions {
   redisClient?: Redis | null;
   skipRedis?: boolean;
   timeoutMs?: number;
   reaperIntervalMs?: number;
+  metrics?: MetricsRegistry;
 }
 
 export class SessionStateManager {
@@ -16,11 +18,13 @@ export class SessionStateManager {
   private reaperInterval: NodeJS.Timeout | null = null;
   private timeoutMs: number;
   private reaperIntervalMs: number;
+  private metrics: MetricsRegistry | null;
 
   constructor(orchestrator: ContainerOrchestrator, options: SessionStateManagerOptions = {}) {
     this.orchestrator = orchestrator;
     this.timeoutMs = options.timeoutMs ?? 15000;
     this.reaperIntervalMs = options.reaperIntervalMs ?? 5000;
+    this.metrics = options.metrics ?? null;
 
     if (options.redisClient !== undefined) {
       this.redis = options.redisClient;
@@ -133,6 +137,14 @@ export class SessionStateManager {
     }
   }
 
+  getActiveSessionCount(): number {
+    let count = 0;
+    for (const session of this.memorySessions.values()) {
+      if (session.status !== 'standby') count++;
+    }
+    return count;
+  }
+
   /**
    * Reaps active/provisioning sessions whose client heartbeat expired.
    * Standby pool containers are skipped until a client attaches.
@@ -148,6 +160,7 @@ export class SessionStateManager {
           `[Reaper] Session ${sessionId} timed out (no heartbeat for ${((now - session.lastHeartbeat) / 1000).toFixed(1)}s). Pruning...`
         );
         await this.removeSession(sessionId);
+        this.metrics?.recordSessionReaped();
         reaped.push(sessionId);
       }
     }

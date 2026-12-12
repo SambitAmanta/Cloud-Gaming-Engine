@@ -55,6 +55,10 @@ jobs:
       - name: Run tests
         run: npm test --if-present
 
+      - name: Run orchestrator verification harness
+        working-directory: .
+        run: node scripts/verify-orchestrator.mjs
+
   docker-build:
     name: Docker Images
     runs-on: ubuntu-latest

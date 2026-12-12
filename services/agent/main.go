@@ -8,10 +8,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/nebulastream/agent/input"
@@ -19,9 +21,9 @@ import (
 
 // SignalMessage format exchanged with the WebSocket signaling server
 type SignalMessage struct {
-	Type      string                    `json:"type"`
-	SessionID string                    `json:"sessionId,omitempty"`
-	SDP       string                    `json:"sdp,omitempty"`
+	Type      string                   `json:"type"`
+	SessionID string                   `json:"sessionId,omitempty"`
+	SDP       string                   `json:"sdp,omitempty"`
 	Candidate *webrtc.ICECandidateInit `json:"candidate,omitempty"`
 }
 
@@ -29,6 +31,7 @@ type Config struct {
 	SignalingURL string
 	SessionID    string
 	RTPPort      int
+	AudioPort    int
 	STUNServer   string
 }
 
@@ -36,7 +39,8 @@ func main() {
 	cfg := Config{}
 	flag.StringVar(&cfg.SignalingURL, "signaling", getEnv("SIGNALING_URL", "ws://127.0.0.1:8080/ws/agent"), "Signaling server WebSocket URL")
 	flag.StringVar(&cfg.SessionID, "session", getEnv("SESSION_ID", "default-session"), "Session ID for this container")
-	flag.IntVar(&cfg.RTPPort, "rtp-port", 5004, "Local UDP port to receive RTP packets from FFmpeg")
+	flag.IntVar(&cfg.RTPPort, "rtp-port", 5004, "Local UDP port to receive H.264 RTP packets from FFmpeg")
+	flag.IntVar(&cfg.AudioPort, "audio-port", 5006, "Local UDP port to receive Opus RTP packets from FFmpeg")
 	flag.StringVar(&cfg.STUNServer, "stun", getEnv("STUN_SERVER", "stun:stun.l.google.com:19302"), "STUN server URL")
 	flag.Parse()
 
@@ -50,7 +54,7 @@ func main() {
 	defer driver.Close()
 	dispatcher := input.NewDispatcher(driver)
 
-	// 2. Prepare WebRTC Media Engine & H.264 Codec
+	// 2. Prepare WebRTC Media Engine (H.264 Video + Opus Audio)
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{
@@ -63,6 +67,18 @@ func main() {
 		PayloadType: 96,
 	}, webrtc.RTPCodecTypeVideo); err != nil {
 		log.Fatalf("[WebRTC] Failed to register H.264 codec: %v", err)
+	}
+
+	if err := mediaEngine.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeOpus,
+			ClockRate:   48000,
+			Channels:    2,
+			SDPFmtpLine: "minptime=10;useinbandfec=1",
+		},
+		PayloadType: 111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		log.Fatalf("[WebRTC] Failed to register Opus codec: %v", err)
 	}
 
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(mediaEngine))
@@ -79,30 +95,39 @@ func main() {
 	}
 	defer peerConnection.Close()
 
-	// 3. Create WebRTC Video Track for H.264
+	// 3. Create WebRTC Video & Audio Tracks
 	videoTrack, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
 		"video",
-		"nebulastream-video",
+		"nebulastream-media",
 	)
 	if err != nil {
 		log.Fatalf("[WebRTC] Failed to create video track: %v", err)
 	}
 
-	rtpSender, err := peerConnection.AddTrack(videoTrack)
+	videoSender, err := peerConnection.AddTrack(videoTrack)
 	if err != nil {
 		log.Fatalf("[WebRTC] Failed to add video track to PeerConnection: %v", err)
 	}
 
-	// Read incoming RTCP feedback (PLI / NACK) in background
-	go func() {
-		rtcpBuf := make([]byte, 1500)
-		for {
-			if _, _, err := rtpSender.Read(rtcpBuf); err != nil {
-				return
-			}
-		}
-	}()
+	audioTrack, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
+		"audio",
+		"nebulastream-media",
+	)
+	if err != nil {
+		log.Fatalf("[WebRTC] Failed to create audio track: %v", err)
+	}
+
+	audioSender, err := peerConnection.AddTrack(audioTrack)
+	if err != nil {
+		log.Fatalf("[WebRTC] Failed to add audio track to PeerConnection: %v", err)
+	}
+
+	// Parse incoming RTCP feedback (PLI / NACK) on video sender
+	var pliCount atomic.Uint64
+	go consumeVideoRTCP(videoSender, &pliCount)
+	go drainRTCP(audioSender)
 
 	// 4. Handle incoming WebRTC DataChannel for Input events
 	peerConnection.OnDataChannel(func(d *webrtc.DataChannel) {
@@ -115,9 +140,7 @@ func main() {
 			if msg.IsString {
 				return
 			}
-			if err := dispatcher.ProcessRaw(msg.Data); err != nil {
-				// Suppress repeated format warnings
-			}
+			_ = dispatcher.ProcessRaw(msg.Data)
 		})
 	})
 
@@ -160,14 +183,47 @@ func main() {
 		log.Printf("[WebRTC] PeerConnection State changed to: %s", s.String())
 	})
 
-	// 6. Ingest RTP stream from FFmpeg over UDP
-	go ingestRTPFromFFmpeg(cfg.RTPPort, videoTrack)
+	// 6. Ingest H.264 video and Opus audio RTP streams from FFmpeg over UDP
+	go ingestRTPFromFFmpeg(cfg.RTPPort, videoTrack, "H.264 video")
+	go ingestRTPFromFFmpeg(cfg.AudioPort, audioTrack, "Opus audio")
 
 	// Keep alive until OS signal
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	<-sigChan
-	log.Println("[NebulaStream Agent] Shutting down cleanly.")
+	log.Printf("[NebulaStream Agent] Shutting down cleanly (total RTCP PLI requests handled: %d).", pliCount.Load())
+}
+
+func consumeVideoRTCP(sender *webrtc.RTPSender, pliCount *atomic.Uint64) {
+	rtcpBuf := make([]byte, 1500)
+	for {
+		n, _, err := sender.Read(rtcpBuf)
+		if err != nil {
+			return
+		}
+		pkts, err := rtcp.Unmarshal(rtcpBuf[:n])
+		if err != nil {
+			continue
+		}
+		for _, pkt := range pkts {
+			switch pkt.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				total := pliCount.Add(1)
+				if total == 1 || total%25 == 0 {
+					log.Printf("[RTCP] Received keyframe request (PLI/FIR count=%d)", total)
+				}
+			}
+		}
+	}
+}
+
+func drainRTCP(sender *webrtc.RTPSender) {
+	rtcpBuf := make([]byte, 1500)
+	for {
+		if _, _, err := sender.Read(rtcpBuf); err != nil {
+			return
+		}
+	}
 }
 
 func handleSignaling(ws *websocket.Conn, pc *webrtc.PeerConnection, sessionID string) {
@@ -218,33 +274,31 @@ func handleSignaling(ws *websocket.Conn, pc *webrtc.PeerConnection, sessionID st
 	}
 }
 
-func ingestRTPFromFFmpeg(port int, track *webrtc.TrackLocalStaticRTP) {
+func ingestRTPFromFFmpeg(port int, track *webrtc.TrackLocalStaticRTP, label string) {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
-		log.Fatalf("[RTP] Resolve error: %v", err)
+		log.Fatalf("[RTP:%s] Resolve error: %v", label, err)
 	}
 
 	conn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		log.Fatalf("[RTP] ListenUDP error on %s: %v", addr, err)
+		log.Fatalf("[RTP:%s] ListenUDP error on %s: %v", label, addr, err)
 	}
 	defer conn.Close()
 
-	log.Printf("[RTP] Listening for FFmpeg H.264 stream on UDP %s", addr)
+	log.Printf("[RTP:%s] Listening for FFmpeg stream on UDP %s", label, addr)
 
 	buf := make([]byte, 1600)
 	for {
 		n, _, err := conn.ReadFrom(buf)
 		if err != nil {
-			log.Printf("[RTP] Read error: %v", err)
+			log.Printf("[RTP:%s] Read error: %v", label, err)
 			time.Sleep(10 * time.Millisecond)
 			continue
 		}
 
-		if _, err := track.Write(buf[:n]); err != nil {
-			// Video track write error (e.g. before connection established or buffer full)
-		}
+		_, _ = track.Write(buf[:n]);
 	}
 }
 
@@ -254,4 +308,3 @@ func getEnv(key, defaultVal string) string {
 	}
 	return defaultVal
 }
-
