@@ -45,6 +45,7 @@ COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh /app/agent
 
 EXPOSE 5004/udp
+EXPOSE 5006/udp
 EXPOSE 8080
 
 ENTRYPOINT ["/entrypoint.sh"]

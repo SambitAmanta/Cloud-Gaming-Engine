@@ -6,23 +6,27 @@ import { SignalMessage, SessionInfo } from './types';
 import { SessionStateManager } from './state';
 import { ContainerOrchestrator } from './docker';
 import { PreWarmedPool } from './pool';
+import { MetricsRegistry } from './metrics';
 
 export class SignalingServer {
   private wss: WebSocketServer;
   private stateManager: SessionStateManager;
   private orchestrator: ContainerOrchestrator;
   private pool: PreWarmedPool | null = null;
+  private metrics: MetricsRegistry | null = null;
 
   constructor(
     wss: WebSocketServer,
     stateManager: SessionStateManager,
     orchestrator: ContainerOrchestrator,
-    pool?: PreWarmedPool
+    pool?: PreWarmedPool,
+    metrics?: MetricsRegistry
   ) {
     this.wss = wss;
     this.stateManager = stateManager;
     this.orchestrator = orchestrator;
     this.pool = pool || null;
+    this.metrics = metrics || null;
     this.init();
   }
 
@@ -104,6 +108,9 @@ export class SignalingServer {
                 }
               } catch (err: any) {
                 console.error(`[Signaling] Container acquisition failed:`, err.message);
+                if (String(err.message).includes('GPU VRAM Capacity Reached')) {
+                  this.metrics?.recordAdmissionRejection();
+                }
                 this.send(clientWs, { type: 'session:failed', sessionId, error: err.message });
                 break;
               }
@@ -112,6 +119,9 @@ export class SignalingServer {
                 containerId = await this.orchestrator.spawnSessionContainer(sessionId);
               } catch (err: any) {
                 console.error(`[Signaling] Provisioning failed for ${sessionId}:`, err.message);
+                if (String(err.message).includes('GPU VRAM Capacity Reached')) {
+                  this.metrics?.recordAdmissionRejection();
+                }
                 this.send(clientWs, { type: 'session:failed', sessionId, error: err.message });
                 break;
               }
@@ -120,6 +130,7 @@ export class SignalingServer {
             currentSessionId = sessionId;
             const session = this.stateManager.attachClientToSession(sessionId, clientWs);
             this.stateManager.setContainerId(sessionId, containerId);
+            this.metrics?.recordSessionStarted();
 
             this.send(clientWs, { type: 'session:provisioning', sessionId });
 

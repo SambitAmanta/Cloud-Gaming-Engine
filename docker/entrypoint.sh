@@ -74,8 +74,8 @@ else
     echo "[Encoder] Using CPU libx264 software encoder."
 fi
 
-# 5. Launch FFmpeg off-screen capture pipeline
-echo "[Encoder] Starting FFmpeg capture on ${DISPLAY_NUM}.0 -> RTP UDP 127.0.0.1:5004"
+# 5. Launch FFmpeg off-screen video capture pipeline
+echo "[Encoder] Starting FFmpeg video capture on ${DISPLAY_NUM}.0 -> RTP UDP 127.0.0.1:5004"
 ffmpeg -hide_banner -loglevel warning \
     -f x11grab -draw_mouse 0 -framerate "${FPS}" -video_size "${RESOLUTION}" -i "${DISPLAY_NUM}.0" \
     -c:v "${ENCODER}" ${EXTRA_FLAGS} -profile:v baseline \
@@ -84,12 +84,21 @@ ffmpeg -hide_banner -loglevel warning \
     -payload_type 96 -f rtp rtp://127.0.0.1:5004 &
 FFMPEG_PID=$!
 
+# 5b. Launch FFmpeg low-latency Opus audio capture pipeline from PulseAudio virtual sink
+echo "[Audio] Starting FFmpeg Opus capture from GameAudio.monitor -> RTP UDP 127.0.0.1:5006"
+ffmpeg -hide_banner -loglevel warning \
+    -f pulse -i GameAudio.monitor \
+    -c:a libopus -b:a 128k -ar 48000 -ac 2 -application lowdelay \
+    -payload_type 111 -f rtp rtp://127.0.0.1:5006 &
+AUDIO_FFMPEG_PID=$!
+
 # 6. Launch Pion WebRTC Agent
 echo "[Agent] Starting Pion WebRTC Agent..."
 /app/agent \
     -session="${SESSION_ID}" \
     -signaling="${SIGNALING_URL}" \
     -rtp-port=5004 \
+    -audio-port=5006 \
     -stun="${STUN_SERVER}" &
 AGENT_PID=$!
 
@@ -97,6 +106,7 @@ AGENT_PID=$!
 cleanup() {
     echo "[NebulaStream] Received shutdown signal. Terminating child processes..."
     kill -TERM "${AGENT_PID}" 2>/dev/null || true
+    kill -TERM "${AUDIO_FFMPEG_PID}" 2>/dev/null || true
     kill -TERM "${FFMPEG_PID}" 2>/dev/null || true
     kill -TERM "${APP_PID}" 2>/dev/null || true
     kill -TERM "${X_PID}" 2>/dev/null || true

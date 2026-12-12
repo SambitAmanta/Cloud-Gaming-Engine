@@ -51,6 +51,8 @@ export class NebulaPlayer {
   startSession() {
     this.setStatus('Connecting to Signaling Server...', '#facc15');
     this.startButton.disabled = true;
+    // Unmute inside user click gesture so Opus WebRTC audio plays without autoplay block
+    this.videoElement.muted = false;
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/client`;
