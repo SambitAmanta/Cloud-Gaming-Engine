@@ -20,7 +20,7 @@ export interface SignalMessage {
 export interface SessionInfo {
   id: string;
   containerId?: string;
-  status: 'provisioning' | 'running' | 'terminated';
+  status: 'standby' | 'provisioning' | 'running' | 'terminated';
   createdAt: number;
   lastHeartbeat: number;
   clientWs?: any;
