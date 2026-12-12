@@ -27,7 +27,7 @@ const wss = new WebSocketServer({ server });
 const signaling = new SignalingServer(wss, stateManager, orchestrator, pool || undefined);
 
 // Serve web player frontend
-const clientPath = path.resolve(__dirname, '../../client');
+const clientPath = process.env.CLIENT_DIR || path.resolve(__dirname, '../../client');
 app.use(express.static(clientPath));
 
 // API endpoints

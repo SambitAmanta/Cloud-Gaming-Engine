@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  agent-go:
+    name: Go WebRTC Agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/agent
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Tidy and verify dependencies
+        run: go mod tidy
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -race -v ./...
+
+      - name: Build Linux binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /tmp/agent .
+
+  orchestrator-ts:
+    name: Signaling & Orchestrator
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/signaling-orchestrator
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck & build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test --if-present
+
+  docker-build:
+    name: Docker Images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build gateway image
+        run: docker build -f services/signaling-orchestrator/Dockerfile -t nebulastream-gateway:ci .
+
+      - name: Build runner image
+        run: docker build -f docker/Dockerfile.runner -t nebulastream-runner:ci .

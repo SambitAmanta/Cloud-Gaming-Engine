@@ -2,13 +2,9 @@
 FROM golang:1.22-bookworm AS builder
 
 WORKDIR /src/agent
-COPY services/agent/go.mod ./
-# Download dependencies
-RUN go mod download || true
-
 COPY services/agent/ ./
-# Build static linux/amd64 binary
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /bin/agent .
+# Resolve dependencies and build static linux/amd64 binary
+RUN go mod tidy && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /bin/agent .
 
 # Stage 2: Runtime Container
 FROM ubuntu:22.04

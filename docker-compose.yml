@@ -11,11 +11,12 @@ services:
   # Signaling Server, Docker Orchestrator & Static Client Host
   gateway:
     build:
-      context: ./services/signaling-orchestrator
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/signaling-orchestrator/Dockerfile
     container_name: nebulastream-gateway
     environment:
       - PORT=8080
+      - CLIENT_DIR=/app/client
       - REDIS_URL=redis://redis:6379
       - MAX_CONCURRENT_CONTAINERS=3
       - CONTAINER_SIGNALING_URL=ws://host.docker.internal:8080/ws/agent
