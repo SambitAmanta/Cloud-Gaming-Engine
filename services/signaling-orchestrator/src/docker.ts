@@ -1,16 +1,22 @@
 import Docker from 'dockerode';
 import { v4 as uuidv4 } from 'uuid';
 
+export interface ContainerOrchestratorOptions {
+  dockerClient?: Docker;
+  maxContainers?: number;
+  image?: string;
+}
+
 export class ContainerOrchestrator {
   private docker: Docker;
   private maxContainers: number;
   private image: string;
 
-  constructor() {
+  constructor(options: ContainerOrchestratorOptions = {}) {
     // Connect to local Docker Engine (socket on Linux/Mac, named pipe on Windows)
-    this.docker = new Docker();
-    this.maxContainers = parseInt(process.env.MAX_CONCURRENT_CONTAINERS || '3', 10);
-    this.image = process.env.RUNNER_IMAGE || 'nebulastream-runner:latest';
+    this.docker = options.dockerClient ?? new Docker();
+    this.maxContainers = options.maxContainers ?? parseInt(process.env.MAX_CONCURRENT_CONTAINERS || '3', 10);
+    this.image = options.image ?? (process.env.RUNNER_IMAGE || 'nebulastream-runner:latest');
   }
 
   getMaxContainers(): number {
@@ -108,6 +114,18 @@ export class ContainerOrchestrator {
       if (err.statusCode !== 404 && err.statusCode !== 304) {
         console.error(`[Orchestrator] Failed to stop container ${containerId}:`, err.message);
       }
+    }
+  }
+
+  /**
+   * Verifies that a provisioned container is still running before attaching a client
+   */
+  async isContainerRunning(containerId: string): Promise<boolean> {
+    try {
+      const info = await this.docker.getContainer(containerId).inspect();
+      return Boolean(info?.State?.Running);
+    } catch {
+      return false;
     }
   }
 

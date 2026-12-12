@@ -64,10 +64,16 @@ export class SignalingServer {
       }
     });
 
-    agentWs.on('close', () => {
+    agentWs.on('close', async () => {
       console.log(`[Signaling] Agent disconnected for Session: ${sessionId}`);
       const s = this.stateManager.getSession(sessionId);
-      if (s) s.agentWs = undefined;
+      if (s) {
+        s.agentWs = undefined;
+        if (s.status === 'standby') {
+          this.pool?.invalidate(sessionId);
+          await this.stateManager.removeSession(sessionId);
+        }
+      }
     });
   }
 

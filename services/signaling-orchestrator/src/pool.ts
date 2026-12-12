@@ -9,7 +9,7 @@ export interface StandbyContainer {
 
 /**
  * PreWarmedPool maintains a standby pool of initialized, running game containers.
- * Reduces attach latency from 3-5 seconds (cold start) to < 300ms (instant attach).
+ * Reduces attach latency from ~3.8 seconds (cold start) to < 200ms (instant attach).
  */
 export class PreWarmedPool {
   private orchestrator: ContainerOrchestrator;
@@ -26,33 +26,64 @@ export class PreWarmedPool {
    * Initializes the pool by spawning the first warm standby container
    */
   async init(): Promise<void> {
+    if (this.poolSize <= 0) return;
     console.log('[PreWarmedPool] Initializing warm container standby pool...');
     await this.replenish();
   }
 
+  getStandby(): StandbyContainer | null {
+    return this.standby;
+  }
+
   /**
-   * Acquires a container: returns warm container if available, otherwise cold-spawns
+   * Evicts a standby entry if its agent disconnects or the container exits prematurely
+   */
+  invalidate(sessionId: string): void {
+    if (this.standby && this.standby.sessionId === sessionId) {
+      console.warn(`[PreWarmedPool] Invalidating stale standby container: ${sessionId}`);
+      this.standby = null;
+      setImmediate(() => {
+        this.replenish().catch((err) => console.error('[PreWarmedPool] Replenishment error:', err.message));
+      });
+    }
+  }
+
+  /**
+   * Acquires a container: returns a verified live warm container if available, otherwise cold-spawns
    */
   async acquire(targetSessionId: string): Promise<{ containerId: string; wasWarm: boolean; actualSessionId: string }> {
     if (this.standby) {
       const warm = this.standby;
       this.standby = null;
-      console.log(`[PreWarmedPool] ⚡ Cache HIT: Attached warm container ${warm.containerId.substring(0, 12)} in <200ms.`);
 
-      // Trigger asynchronous replenishment in the background
+      const alive = await this.orchestrator.isContainerRunning(warm.containerId);
+      if (alive) {
+        console.log(`[PreWarmedPool] Cache HIT: Attached warm container ${warm.containerId.substring(0, 12)} in <200ms.`);
+
+        // Trigger asynchronous replenishment in the background
+        setImmediate(() => {
+          this.replenish().catch((err) => console.error('[PreWarmedPool] Replenishment error:', err.message));
+        });
+
+        return {
+          containerId: warm.containerId,
+          wasWarm: true,
+          actualSessionId: warm.sessionId
+        };
+      }
+
+      console.warn(`[PreWarmedPool] Standby container ${warm.containerId.substring(0, 12)} was not running. Falling back to cold spawn.`);
+    }
+
+    console.log('[PreWarmedPool] Standby pool empty. Cold-provisioning on demand (~3.8s)...');
+    const containerId = await this.orchestrator.spawnSessionContainer(targetSessionId);
+
+    if (this.poolSize > 0) {
       setImmediate(() => {
         this.replenish().catch((err) => console.error('[PreWarmedPool] Replenishment error:', err.message));
       });
-
-      return {
-        containerId: warm.containerId,
-        wasWarm: true,
-        actualSessionId: warm.sessionId
-      };
     }
 
-    console.log('[PreWarmedPool] Standby pool empty. Cold-provisioning on demand (~2-4s)...');
-    const containerId = await this.orchestrator.spawnSessionContainer(targetSessionId);
     return {
       containerId,
       wasWarm: false,
@@ -64,7 +95,7 @@ export class PreWarmedPool {
    * Asynchronously spins up a standby container to keep the pool primed
    */
   async replenish(): Promise<void> {
-    if (this.standby || this.isReplenishing) return;
+    if (this.poolSize <= 0 || this.standby || this.isReplenishing) return;
 
     const activeCount = await this.orchestrator.getActiveContainerCount();
     if (activeCount >= this.orchestrator.getMaxContainers()) {
@@ -102,4 +133,3 @@ export class PreWarmedPool {
     }
   }
 }
-

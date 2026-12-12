@@ -2,33 +2,48 @@ import Redis from 'ioredis';
 import { SessionInfo } from './types';
 import { ContainerOrchestrator } from './docker';
 
+export interface SessionStateManagerOptions {
+  redisClient?: Redis | null;
+  skipRedis?: boolean;
+  timeoutMs?: number;
+  reaperIntervalMs?: number;
+}
+
 export class SessionStateManager {
   private redis: Redis | null = null;
   private memorySessions: Map<string, SessionInfo> = new Map();
   private orchestrator: ContainerOrchestrator;
   private reaperInterval: NodeJS.Timeout | null = null;
+  private timeoutMs: number;
+  private reaperIntervalMs: number;
 
-  constructor(orchestrator: ContainerOrchestrator) {
+  constructor(orchestrator: ContainerOrchestrator, options: SessionStateManagerOptions = {}) {
     this.orchestrator = orchestrator;
-    const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+    this.timeoutMs = options.timeoutMs ?? 15000;
+    this.reaperIntervalMs = options.reaperIntervalMs ?? 5000;
 
-    try {
-      this.redis = new Redis(redisUrl, {
-        lazyConnect: true,
-        maxRetriesPerRequest: 1
-      });
+    if (options.redisClient !== undefined) {
+      this.redis = options.redisClient;
+    } else if (!options.skipRedis) {
+      const redisUrl = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
+      try {
+        this.redis = new Redis(redisUrl, {
+          lazyConnect: true,
+          maxRetriesPerRequest: 1
+        });
 
-      this.redis.connect().then(() => {
-        console.log('[Redis] Connected to Redis cluster for distributed session state.');
-      }).catch((err) => {
-        console.warn(`[Redis] Redis unreachable at ${redisUrl}. Operating in single-node In-Memory state mode.`);
+        this.redis.connect().then(() => {
+          console.log('[Redis] Connected to Redis session store.');
+        }).catch(() => {
+          console.warn(`[Redis] Redis unreachable at ${redisUrl}. Operating in single-node In-Memory state mode.`);
+          this.redis = null;
+        });
+      } catch {
         this.redis = null;
-      });
-    } catch {
-      this.redis = null;
+      }
     }
 
-    // Start background Reaper: scans for dead/abandoned sessions every 5s
+    // Start background Reaper: scans for dead/abandoned active sessions
     this.startHeartbeatReaper();
   }
 
@@ -42,24 +57,24 @@ export class SessionStateManager {
     };
 
     this.memorySessions.set(sessionId, session);
-    if (this.redis) {
-      this.redis.set(`session:${sessionId}:status`, 'provisioning', 'EX', 60);
-    }
+    this.syncRedisStatus(sessionId, 'provisioning', 60);
 
     return session;
   }
 
-  registerAgentSession(sessionId: string, agentWs: any): SessionInfo {
+  registerAgentSession(sessionId: string, agentWs: any, isStandby = sessionId.startsWith('warm-')): SessionInfo {
     let session = this.memorySessions.get(sessionId);
     if (!session) {
+      const status = isStandby ? 'standby' : 'provisioning';
       session = {
         id: sessionId,
-        status: 'provisioning',
+        status,
         createdAt: Date.now(),
         lastHeartbeat: Date.now(),
         agentWs
       };
       this.memorySessions.set(sessionId, session);
+      this.syncRedisStatus(sessionId, status, isStandby ? 300 : 60);
     } else {
       session.agentWs = agentWs;
     }
@@ -72,7 +87,9 @@ export class SessionStateManager {
       return this.createSession(sessionId, clientWs);
     }
     session.clientWs = clientWs;
+    session.status = 'running';
     session.lastHeartbeat = Date.now();
+    this.syncRedisStatus(sessionId, 'running', 60);
     return session;
   }
 
@@ -85,7 +102,7 @@ export class SessionStateManager {
     if (session) {
       session.lastHeartbeat = Date.now();
       if (this.redis) {
-        this.redis.expire(`session:${sessionId}:status`, 60);
+        this.redis.expire(`session:${sessionId}:status`, 60).catch(() => {});
       }
     }
   }
@@ -94,7 +111,10 @@ export class SessionStateManager {
     const session = this.memorySessions.get(sessionId);
     if (session) {
       session.containerId = containerId;
-      session.status = 'running';
+      if (session.status !== 'standby') {
+        session.status = 'running';
+        this.syncRedisStatus(sessionId, 'running', 60);
+      }
     }
   }
 
@@ -109,22 +129,44 @@ export class SessionStateManager {
 
     this.memorySessions.delete(sessionId);
     if (this.redis) {
-      await this.redis.del(`session:${sessionId}:status`);
+      await this.redis.del(`session:${sessionId}:status`).catch(() => {});
+    }
+  }
+
+  /**
+   * Reaps active/provisioning sessions whose client heartbeat expired.
+   * Standby pool containers are skipped until a client attaches.
+   */
+  async reapExpiredSessions(now: number = Date.now()): Promise<string[]> {
+    const reaped: string[] = [];
+    for (const [sessionId, session] of this.memorySessions.entries()) {
+      if (session.status === 'standby') {
+        continue;
+      }
+      if (now - session.lastHeartbeat > this.timeoutMs) {
+        console.warn(
+          `[Reaper] Session ${sessionId} timed out (no heartbeat for ${((now - session.lastHeartbeat) / 1000).toFixed(1)}s). Pruning...`
+        );
+        await this.removeSession(sessionId);
+        reaped.push(sessionId);
+      }
+    }
+    return reaped;
+  }
+
+  private syncRedisStatus(sessionId: string, status: SessionInfo['status'], ttlSeconds: number): void {
+    if (this.redis) {
+      this.redis.set(`session:${sessionId}:status`, status, 'EX', ttlSeconds).catch(() => {});
     }
   }
 
   private startHeartbeatReaper(): void {
-    const TIMEOUT_MS = 15000; // 15 seconds without heartbeat triggers teardown
+    if (this.reaperIntervalMs <= 0) return;
 
     this.reaperInterval = setInterval(async () => {
-      const now = Date.now();
-      for (const [sessionId, session] of this.memorySessions.entries()) {
-        if (now - session.lastHeartbeat > TIMEOUT_MS) {
-          console.warn(`[Reaper] Session ${sessionId} timed out (no heartbeat for ${((now - session.lastHeartbeat)/1000).toFixed(1)}s). Pruning...`);
-          await this.removeSession(sessionId);
-        }
-      }
-    }, 5000);
+      await this.reapExpiredSessions();
+    }, this.reaperIntervalMs);
+    this.reaperInterval.unref?.();
   }
 
   destroy(): void {
@@ -132,4 +174,3 @@ export class SessionStateManager {
     if (this.redis) this.redis.disconnect();
   }
 }
-
